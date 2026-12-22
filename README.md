@@ -8,7 +8,10 @@ Designed as a portfolio project to demonstrate the skills required for an **Agen
 
 ## See it running
 
-**Live demo:** https://campaign-copilot.style.dev
+**Live demo:** https://iemrani.github.io/campaign-localisation-copilot/#live
+
+The demo sleeps when idle. This link wakes it from the project page and then opens
+it, which can take a minute or so.
 
 > **On the branding.** This is an independent portfolio prototype. It is not affiliated
 > with, endorsed by, or produced for Lavazza or any other company. The brand appears in

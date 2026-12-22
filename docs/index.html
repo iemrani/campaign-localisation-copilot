@@ -55,6 +55,7 @@ section:last-of-type{border-bottom:0}
 .card .meta{font-size:11px;color:var(--blue)}
 .card .tag{display:inline-block;margin-left:8px;padding:2px 6px;border:1px solid var(--rule);color:var(--mute);font-size:10px;letter-spacing:.6px;text-transform:uppercase;vertical-align:middle}
 .card .tag.live{border-color:var(--blue);color:var(--blue)}
+.card[aria-busy="true"]{cursor:progress}
 
 footer{padding:28px 0 56px;font-size:11.5px;color:var(--mute)}
 .fine{margin:0;max-width:80ch}
@@ -123,10 +124,10 @@ footer{padding:28px 0 56px;font-size:11.5px;color:var(--mute)}
         <span class="meta">view the run &rarr;</span>
       </a>
 
-      <a class="card" href="https://campaign-copilot.style.dev">
+      <a class="card" id="live" data-demo href="https://campaign-copilot.style.dev">
         <h3>Live application<span class="tag live">live</span></h3>
-        <p>The running deployment. Hosted on a small budget for evaluation; if it is
-           unavailable, the screenshots show the same build.</p>
+        <p aria-live="polite">The running deployment. It sleeps when idle, so the first start can take
+           a minute or so; if it is unavailable, the screenshots show the same build.</p>
         <span class="meta">open the app &rarr;</span>
       </a>
 
@@ -173,5 +174,158 @@ footer{padding:28px 0 56px;font-size:11.5px;color:var(--mute)}
     else animateTo(top, 480);
     history.pushState(null, '', href);
   }, true);
+</script>
+<script>
+  // Live demo launcher.
+  // The demo runs on a small VM that is paused when idle. A wake took 9 to 83
+  // seconds in testing, and the host can put the VM back to sleep before the
+  // request that woke it is answered, so a plain link can hang or show an error.
+  // This script wakes the demo while the visitor reads the page, keeps it awake
+  // for a while, and on a click waits for a real answer before opening it.
+  // Without JavaScript the card is a plain link.
+  (function () {
+    var card = document.querySelector('a.card[data-demo]');
+    if (!card) return;
+    var base = card.href.replace(/\/+$/, '');
+    var tag = card.querySelector('.tag');
+    var note = card.querySelector('p');
+    var meta = card.querySelector('.meta');
+    var NOTE = note.textContent, META = meta.textContent;
+
+    // A request that arrives while the VM wakes is held by the host and answered
+    // once the app is up. Dropping a waiting request is the one thing to avoid:
+    // in testing, each time this page gave up on one just after the VM woke, the
+    // VM went back to sleep and the wake started over. So requests wait a long
+    // time, and while none has answered another is added now and then, because a
+    // wake that fell over is only restarted by a new request.
+    var PATIENCE = 100000; // how long one request may wait for its answer
+    var STAGGER = 15000;   // no answer yet: add another request this often
+    var STEADY = 4000;     // answered: one request this often keeps the demo awake
+    var MAX_OPEN = 6;      // never more than this many requests waiting
+    var KEEP_FOR = 120000; // how long to keep the demo warm after the page is shown
+    var GIVE_UP = 150000;  // a launch with no answer after this long has failed
+    var FRESH = 8000;      // an answer this recent means the demo is up right now
+
+    var lastOk = 0, nextAt = 0, waiting = 0, until = 0, startedAt = 0, gen = 0;
+    var launching = false, replace = false, failed = false, timer = null;
+    var opening = false, leaving = false;
+
+    // Ask for the favicon as an image: it loads only on a real answer from the
+    // app, fails on an error page, and needs no cross-origin permission.
+    function ping() {
+      var img = new Image(), done = false, mine = gen;
+      var t = setTimeout(function () { finish(false, true); }, PATIENCE);
+      function finish(ok, timedOut) {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        img.onload = img.onerror = null;
+        if (timedOut) img.src = '';
+        if (mine !== gen) return;          // from before a back-button return
+        waiting--;
+        var now = Date.now();
+        if (ok) {
+          lastOk = now;
+          nextAt = now + STEADY;
+          if (launching) { ready(); return; }
+        } else if (!timedOut) {
+          nextAt = Math.min(nextAt, now + 2000);   // a fast error page: ask again soon
+        }
+        render();
+      }
+      waiting++;
+      nextAt = Date.now() + (Date.now() - lastOk < FRESH ? STEADY : STAGGER);
+      img.onload = function () { finish(true, false); };
+      img.onerror = function () { finish(false, false); };
+      img.src = base + '/favicon.svg?wake=' + Date.now();
+    }
+
+    // The demo answered. Leaving this page drops any request still waiting, so
+    // give the others a moment to land first (they are answered together).
+    function ready() {
+      if (opening) return;
+      opening = true;
+      var t0 = Date.now();
+      (function wait() {
+        if (waiting === 0 || Date.now() - t0 > 1500) go(); else setTimeout(wait, 100);
+      })();
+    }
+
+    function go() {
+      if (leaving) return;
+      leaving = true;
+      render();
+      if (replace) location.replace(card.href); else location.href = card.href;
+    }
+
+    function set(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+    function render() {
+      var now = Date.now();
+      var awake = now - lastOk < 15000;
+      var asking = launching || now < until;
+      var label = awake ? 'awake' : asking ? 'waking' : (lastOk || !until) ? 'live' : 'no answer';
+      set(tag, label);
+      tag.className = 'tag' + (label === 'awake' || label === 'live' ? ' live' : '');
+      if (launching) {
+        card.setAttribute('aria-busy', 'true');
+        set(note, 'Waking the demo. It sleeps when idle, so the first start can take a minute or so.');
+        set(meta, opening ? 'opening the app \u2192' : 'starting \u00b7 ' + Math.round((now - startedAt) / 1000) + ' s');
+      } else {
+        card.removeAttribute('aria-busy');
+        set(note, failed ? 'The demo did not start this time. The screenshots show the same build.' : NOTE);
+        set(meta, failed ? 'try again \u2192' : META);
+      }
+    }
+
+    function tick() {
+      var now = Date.now();
+      if (launching && !opening && now - startedAt > GIVE_UP) { launching = false; failed = true; }
+      var active = launching || now < until;
+      if (active && !opening && waiting < MAX_OPEN && now >= nextAt) ping();
+      render();
+      // the clock only runs while there is something to do or to show
+      if (!active && !waiting && now - lastOk > 15000 && timer) { clearInterval(timer); timer = null; }
+    }
+
+    function start(launch, viaHash) {
+      var now = Date.now();
+      until = now + KEEP_FOR;
+      failed = false;
+      opening = false;
+      leaving = false;
+      if (launch) { launching = true; replace = !!viaHash; startedAt = now; }
+      if (!timer) timer = setInterval(tick, 1000);
+      tick();
+    }
+
+    card.addEventListener('click', function (e) {
+      // a new-tab click is left to the browser
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (Date.now() - lastOk < FRESH && !waiting) return;   // up, nothing in flight: a plain link
+      e.preventDefault();
+      if (Date.now() - lastOk < FRESH) { replace = false; ready(); }   // up: let the request in flight land
+      else if (!launching) start(true, false);
+    });
+
+    function arrive() {
+      // #live in the address (the README links here) opens the app as soon as it answers;
+      // location.replace keeps the back button from bouncing straight back in.
+      if (location.hash === '#live') start(true, true); else start(false, false);
+    }
+    if (document.visibilityState === 'visible') arrive();
+    else document.addEventListener('visibilitychange', function once() {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', once);
+      arrive();
+    });
+
+    // coming back with the back button: forget the old requests and start clean
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted) return;
+      gen++; waiting = 0; nextAt = 0; launching = false;
+      start(false, false);
+    });
+  })();
 </script>
 </body></html>
